@@ -199,6 +199,17 @@
 #define UNLIKELY(x) (x)
 #endif
 
+/* Tell the compiler that a condition follows no pattern a branch predictor
+ * could learn, so that a value chosen on it is better computed with a
+ * conditional move than reached through a branch.
+ * As with LIKELY/UNLIKELY, only use it where it measurably matters.
+ */
+#if __has_builtin(__builtin_unpredictable)
+#  define UNPREDICTABLE(x) (__builtin_unpredictable(x))
+#else
+#  define UNPREDICTABLE(x) (x)
+#endif
+
 #if __has_builtin(__builtin_unreachable) || (defined(__GNUC__) && (__GNUC__ > 4 || (__GNUC__ == 4 && __GNUC_MINOR__ >= 5)))
 #  define ZSTD_UNREACHABLE do { assert(0), __builtin_unreachable(); } while (0)
 #else
