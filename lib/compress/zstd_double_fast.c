@@ -405,7 +405,12 @@ size_t ZSTD_compressBlock_doubleFast_dictMatchState_generic(
             goto _match_stored;
         }
 
-        if ((matchIndexL >= prefixLowestIndex) && (MEM_read64(matchLong) == MEM_read64(ip))) {
+        /* matchIndexL >= prefixLowestIndex is an unpredictable branch while the
+         * prefix is small, e.g. for small inputs with an attached dictionary.
+         * Read from a safe address instead, and test the index only when the
+         * bytes match. That is rare, so both branches are well predicted.
+         * The result is the same as testing the index first. */
+        if (ZSTD_match8Found_cmov(ip, base, matchIndexL, prefixLowestIndex)) {
             /* check prefix long match */
             mLength = ZSTD_count_inline(ip+8, matchLong+8, iend) + 8;
             offset = (U32)(ip-matchLong);
@@ -424,12 +429,11 @@ size_t ZSTD_compressBlock_doubleFast_dictMatchState_generic(
                 goto _match_found;
         }   }
 
-        if (matchIndexS > prefixLowestIndex) {
-            /* short match  candidate */
-            if (MEM_read32(match) == MEM_read32(ip)) {
-                goto _search_next_long;
-            }
-        } else if (dictTagsMatchS) {
+        /* short match candidate, same method as above */
+        if (ZSTD_match4Found_cmov(ip, base, matchIndexS, prefixLowestIndex + 1)) {
+            goto _search_next_long;
+        }
+        if (dictTagsMatchS && (matchIndexS <= prefixLowestIndex)) {
             /* check dictMatchState short match */
             U32 const dictMatchIndexS = dictMatchIndexAndTagS >> ZSTD_SHORT_CACHE_TAG_BITS;
             match = dictBase + dictMatchIndexS;
@@ -454,8 +458,8 @@ _search_next_long:
             const BYTE* matchL3 = base + matchIndexL3;
             hashLong[hl3] = curr + 1;
 
-            /* check prefix long +1 match */
-            if ((matchIndexL3 >= prefixLowestIndex) && (MEM_read64(matchL3) == MEM_read64(ip+1))) {
+            /* check prefix long +1 match, same method as above */
+            if (ZSTD_match8Found_cmov(ip+1, base, matchIndexL3, prefixLowestIndex)) {
                 mLength = ZSTD_count_inline(ip+9, matchL3+8, iend) + 8;
                 ip++;
                 offset = (U32)(ip-matchL3);
