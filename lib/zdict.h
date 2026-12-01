@@ -280,6 +280,11 @@ ZDICTLIB_API const char* ZDICT_getErrorName(size_t errorCode);
 #if defined(ZDICT_STATIC_LINKING_ONLY) && !defined(ZSTD_ZDICT_H_STATIC)
 #define ZSTD_ZDICT_H_STATIC
 
+#ifndef ZSTD_STATIC_LINKING_ONLY
+#  define ZSTD_STATIC_LINKING_ONLY
+#endif
+#include "zstd.h"   /* ZSTD_customMem */
+
 #if defined (__cplusplus)
 extern "C" {
 #endif
@@ -396,6 +401,27 @@ ZDICTLIB_STATIC_API size_t ZDICT_trainFromBuffer_fastCover(void *dictBuffer,
                     size_t dictBufferCapacity, const void *samplesBuffer,
                     const size_t *samplesSizes, unsigned nbSamples,
                     ZDICT_fastCover_params_t parameters);
+
+/*! ZDICT_trainFromBuffer_fastCover_advanced():
+ *  ZDICT_trainFromBuffer_fastCover() taking every allocation it makes, the entropy analysis included,
+ *  from `customMem`. An allocation that fails returns an error ZSTD_getErrorCode() reports as
+ *  ZSTD_error_memory_allocation. */
+ZDICTLIB_STATIC_API size_t ZDICT_trainFromBuffer_fastCover_advanced(void *dictBuffer,
+                    size_t dictBufferCapacity, const void *samplesBuffer,
+                    const size_t *samplesSizes, unsigned nbSamples,
+                    ZDICT_fastCover_params_t parameters, ZSTD_customMem customMem);
+
+/*! ZDICT_finalizeDictionary_advanced():
+ *  ZDICT_finalizeDictionary() taking the entropy analysis' contexts and workspace from `customMem`. */
+ZDICTLIB_STATIC_API size_t ZDICT_finalizeDictionary_advanced(void* dstDictBuffer, size_t maxDictSize,
+                    const void* dictContent, size_t dictContentSize,
+                    const void* samplesBuffer, const size_t* samplesSizes, unsigned nbSamples,
+                    ZDICT_params_t parameters, ZSTD_customMem customMem);
+
+/*! ZDICT_getDictHeaderSize_advanced():
+ *  ZDICT_getDictHeaderSize() taking its workspace from `customMem`. */
+ZDICTLIB_STATIC_API size_t ZDICT_getDictHeaderSize_advanced(const void* dictBuffer, size_t dictSize,
+                    ZSTD_customMem customMem);
 
 /*! ZDICT_optimizeTrainFromBuffer_fastCover():
  * The same requirements as above hold for all the parameters except `parameters`.

@@ -20,6 +20,7 @@
 #  define ZDICT_STATIC_LINKING_ONLY
 #endif
 
+#include "../common/allocations.h" /* ZSTD_customCalloc, ZSTD_customFree */
 #include "../common/mem.h" /* read */
 #include "../common/pool.h"
 #include "../common/threading.h"
@@ -129,6 +130,7 @@ typedef struct {
   unsigned f;
   FASTCOVER_accel_t accelParams;
   int displayLevel;
+  ZSTD_customMem customMem;
 } FASTCOVER_ctx_t;
 
 
@@ -262,10 +264,10 @@ FASTCOVER_ctx_destroy(FASTCOVER_ctx_t* ctx)
 {
     if (!ctx) return;
 
-    free(ctx->freqs);
+    ZSTD_customFree(ctx->freqs, ctx->customMem);
     ctx->freqs = NULL;
 
-    free(ctx->offsets);
+    ZSTD_customFree(ctx->offsets, ctx->customMem);
     ctx->offsets = NULL;
 }
 
@@ -308,7 +310,7 @@ FASTCOVER_ctx_init(FASTCOVER_ctx_t* ctx,
                    const size_t* samplesSizes, unsigned nbSamples,
                    unsigned d, double splitPoint, unsigned f,
                    FASTCOVER_accel_t accelParams,
-                   int displayLevel)
+                   int displayLevel, ZSTD_customMem customMem)
 {
     const BYTE* const samples = (const BYTE*)samplesBuffer;
     const size_t totalSamplesSize = COVER_sum(samplesSizes, nbSamples);
@@ -362,9 +364,10 @@ FASTCOVER_ctx_init(FASTCOVER_ctx_t* ctx,
     ctx->d = d;
     ctx->f = f;
     ctx->accelParams = accelParams;
+    ctx->customMem = customMem;
 
     /* The offsets of each file */
-    ctx->offsets = (size_t*)calloc((nbSamples + 1), sizeof(size_t));
+    ctx->offsets = (size_t*)ZSTD_customCalloc((nbSamples + 1) * sizeof(size_t), customMem);
     if (ctx->offsets == NULL) {
         DISPLAYLEVEL(1, "Failed to allocate scratch buffers \n");
         FASTCOVER_ctx_destroy(ctx);
@@ -381,7 +384,7 @@ FASTCOVER_ctx_init(FASTCOVER_ctx_t* ctx,
     }
 
     /* Initialize frequency array of size 2^f */
-    ctx->freqs = (U32*)calloc(((U64)1 << f), sizeof(U32));
+    ctx->freqs = (U32*)ZSTD_customCalloc(((U64)1 << f) * sizeof(U32), customMem);
     if (ctx->freqs == NULL) {
         DISPLAYLEVEL(1, "Failed to allocate frequency table \n");
         FASTCOVER_ctx_destroy(ctx);
@@ -557,6 +560,19 @@ ZDICT_trainFromBuffer_fastCover(void* dictBuffer, size_t dictBufferCapacity,
                                 const size_t* samplesSizes, unsigned nbSamples,
                                 ZDICT_fastCover_params_t parameters)
 {
+    return ZDICT_trainFromBuffer_fastCover_advanced(dictBuffer, dictBufferCapacity,
+                                                    samplesBuffer, samplesSizes, nbSamples,
+                                                    parameters, ZSTD_defaultCMem);
+}
+
+
+ZDICTLIB_STATIC_API size_t
+ZDICT_trainFromBuffer_fastCover_advanced(void* dictBuffer, size_t dictBufferCapacity,
+                                         const void* samplesBuffer,
+                                         const size_t* samplesSizes, unsigned nbSamples,
+                                         ZDICT_fastCover_params_t parameters,
+                                         ZSTD_customMem customMem)
+{
     BYTE* const dict = (BYTE*)dictBuffer;
     FASTCOVER_ctx_t ctx;
     ZDICT_cover_params_t coverParams;
@@ -590,7 +606,7 @@ ZDICT_trainFromBuffer_fastCover(void* dictBuffer, size_t dictBufferCapacity,
     {
       size_t const initVal = FASTCOVER_ctx_init(&ctx, samplesBuffer, samplesSizes, nbSamples,
                             coverParams.d, parameters.splitPoint, parameters.f,
-                            accelParams, displayLevel);
+                            accelParams, displayLevel, customMem);
       if (ZSTD_isError(initVal)) {
         DISPLAYLEVEL(1, "Failed to initialize context\n");
         return initVal;
@@ -601,20 +617,27 @@ ZDICT_trainFromBuffer_fastCover(void* dictBuffer, size_t dictBufferCapacity,
     DISPLAYLEVEL(2, "Building dictionary\n");
     {
       /* Initialize array to keep track of frequency of dmer within activeSegment */
-      U16* segmentFreqs = (U16 *)calloc(((U64)1 << parameters.f), sizeof(U16));
-      const size_t tail = FASTCOVER_buildDictionary(&ctx, ctx.freqs, dictBuffer,
-                                                dictBufferCapacity, coverParams, segmentFreqs);
-      const unsigned nbFinalizeSamples = (unsigned)(ctx.nbTrainSamples * ctx.accelParams.finalize / 100);
-      const size_t dictionarySize = ZDICT_finalizeDictionary(
-          dict, dictBufferCapacity, dict + tail, dictBufferCapacity - tail,
-          samplesBuffer, samplesSizes, nbFinalizeSamples, coverParams.zParams);
-      if (!ZSTD_isError(dictionarySize)) {
-          DISPLAYLEVEL(2, "Constructed dictionary of size %u\n",
-                      (unsigned)dictionarySize);
+      U16* segmentFreqs = (U16 *)ZSTD_customCalloc(((U64)1 << parameters.f) * sizeof(U16), customMem);
+      if (!segmentFreqs) {
+        DISPLAYLEVEL(1, "Failed to allocate segment frequencies\n");
+        FASTCOVER_ctx_destroy(&ctx);
+        return ERROR(memory_allocation);
       }
-      FASTCOVER_ctx_destroy(&ctx);
-      free(segmentFreqs);
-      return dictionarySize;
+      {
+        const size_t tail = FASTCOVER_buildDictionary(&ctx, ctx.freqs, dictBuffer,
+                                                  dictBufferCapacity, coverParams, segmentFreqs);
+        const unsigned nbFinalizeSamples = (unsigned)(ctx.nbTrainSamples * ctx.accelParams.finalize / 100);
+        const size_t dictionarySize = ZDICT_finalizeDictionary_advanced(
+            dict, dictBufferCapacity, dict + tail, dictBufferCapacity - tail,
+            samplesBuffer, samplesSizes, nbFinalizeSamples, coverParams.zParams, customMem);
+        if (!ZSTD_isError(dictionarySize)) {
+            DISPLAYLEVEL(2, "Constructed dictionary of size %u\n",
+                        (unsigned)dictionarySize);
+        }
+        FASTCOVER_ctx_destroy(&ctx);
+        ZSTD_customFree(segmentFreqs, customMem);
+        return dictionarySize;
+      }
     }
 }
 
@@ -694,7 +717,7 @@ ZDICT_optimizeTrainFromBuffer_fastCover(
       {
         /* Turn down global display level to clean up display at level 2 and below */
         const int childDisplayLevel = displayLevel == 0 ? 0 : displayLevel - 1;
-        size_t const initVal = FASTCOVER_ctx_init(&ctx, samplesBuffer, samplesSizes, nbSamples, d, splitPoint, f, accelParams, childDisplayLevel);
+        size_t const initVal = FASTCOVER_ctx_init(&ctx, samplesBuffer, samplesSizes, nbSamples, d, splitPoint, f, accelParams, childDisplayLevel, ZSTD_defaultCMem);
         if (ZSTD_isError(initVal)) {
           DISPLAYLEVEL(1, "Failed to initialize context\n");
           COVER_best_destroy(&best);
