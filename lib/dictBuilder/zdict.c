@@ -45,6 +45,7 @@
 #  define ZDICT_STATIC_LINKING_ONLY
 #endif
 
+#include "../common/allocations.h"   /* ZSTD_customMalloc, ZSTD_customFree */
 #include "../common/mem.h"           /* read */
 #include "../common/fse.h"           /* FSE_normalizeCount, FSE_writeNCount */
 #include "../common/huf.h"           /* HUF_buildCTable, HUF_writeCTable */
@@ -108,11 +109,16 @@ unsigned ZDICT_getDictID(const void* dictBuffer, size_t dictSize)
 
 size_t ZDICT_getDictHeaderSize(const void* dictBuffer, size_t dictSize)
 {
+    return ZDICT_getDictHeaderSize_advanced(dictBuffer, dictSize, ZSTD_defaultCMem);
+}
+
+size_t ZDICT_getDictHeaderSize_advanced(const void* dictBuffer, size_t dictSize, ZSTD_customMem customMem)
+{
     size_t headerSize;
     if (dictSize <= 8 || MEM_readLE32(dictBuffer) != ZSTD_MAGIC_DICTIONARY) return ERROR(dictionary_corrupted);
 
-    {   ZSTD_compressedBlockState_t* bs = (ZSTD_compressedBlockState_t*)malloc(sizeof(ZSTD_compressedBlockState_t));
-        U32* wksp = (U32*)malloc(HUF_WORKSPACE_SIZE);
+    {   ZSTD_compressedBlockState_t* bs = (ZSTD_compressedBlockState_t*)ZSTD_customMalloc(sizeof(ZSTD_compressedBlockState_t), customMem);
+        U32* wksp = (U32*)ZSTD_customMalloc(HUF_WORKSPACE_SIZE, customMem);
         if (!bs || !wksp) {
             headerSize = ERROR(memory_allocation);
         } else {
@@ -120,8 +126,8 @@ size_t ZDICT_getDictHeaderSize(const void* dictBuffer, size_t dictSize)
             headerSize = ZSTD_loadCEntropy(bs, wksp, dictBuffer, dictSize);
         }
 
-        free(bs);
-        free(wksp);
+        ZSTD_customFree(bs, customMem);
+        ZSTD_customFree(wksp, customMem);
     }
 
     return headerSize;
@@ -664,7 +670,7 @@ static size_t ZDICT_analyzeEntropy(void*  dstBuffer, size_t maxDstSize,
                                    int compressionLevel,
                              const void*  srcBuffer, const size_t* fileSizes, unsigned nbFiles,
                              const void* dictBuffer, size_t  dictBufferSize,
-                                   unsigned notificationLevel)
+                                   unsigned notificationLevel, ZSTD_customMem customMem)
 {
     unsigned countLit[256];
     HUF_CREATE_STATIC_CTABLE(hufTable, 255);
@@ -700,9 +706,9 @@ static size_t ZDICT_analyzeEntropy(void*  dstBuffer, size_t maxDstSize,
     if (compressionLevel==0) compressionLevel = ZSTD_CLEVEL_DEFAULT;
     params = ZSTD_getParams(compressionLevel, averageSampleSize, dictBufferSize);
 
-    esr.dict = ZSTD_createCDict_advanced(dictBuffer, dictBufferSize, ZSTD_dlm_byRef, ZSTD_dct_rawContent, params.cParams, ZSTD_defaultCMem);
-    esr.zc = ZSTD_createCCtx();
-    esr.workPlace = malloc(ZSTD_BLOCKSIZE_MAX);
+    esr.dict = ZSTD_createCDict_advanced(dictBuffer, dictBufferSize, ZSTD_dlm_byRef, ZSTD_dct_rawContent, params.cParams, customMem);
+    esr.zc = ZSTD_createCCtx_advanced(customMem);
+    esr.workPlace = ZSTD_customMalloc(ZSTD_BLOCKSIZE_MAX, customMem);
     if (!esr.dict || !esr.zc || !esr.workPlace) {
         eSize = ERROR(memory_allocation);
         DISPLAYLEVEL(1, "Not enough memory \n");
@@ -841,7 +847,7 @@ static size_t ZDICT_analyzeEntropy(void*  dstBuffer, size_t maxDstSize,
 _cleanup:
     ZSTD_freeCDict(esr.dict);
     ZSTD_freeCCtx(esr.zc);
-    free(esr.workPlace);
+    ZSTD_customFree(esr.workPlace, customMem);
 
     return eSize;
 }
@@ -863,6 +869,15 @@ size_t ZDICT_finalizeDictionary(void* dictBuffer, size_t dictBufferCapacity,
                           const void* customDictContent, size_t dictContentSize,
                           const void* samplesBuffer, const size_t* samplesSizes,
                           unsigned nbSamples, ZDICT_params_t params)
+{
+    return ZDICT_finalizeDictionary_advanced(dictBuffer, dictBufferCapacity, customDictContent, dictContentSize,
+                                             samplesBuffer, samplesSizes, nbSamples, params, ZSTD_defaultCMem);
+}
+
+size_t ZDICT_finalizeDictionary_advanced(void* dictBuffer, size_t dictBufferCapacity,
+                          const void* customDictContent, size_t dictContentSize,
+                          const void* samplesBuffer, const size_t* samplesSizes,
+                          unsigned nbSamples, ZDICT_params_t params, ZSTD_customMem customMem)
 {
     size_t hSize;
 #define HBUFFSIZE 256   /* should prove large enough for all entropy headers */
@@ -894,7 +909,7 @@ size_t ZDICT_finalizeDictionary(void* dictBuffer, size_t dictBufferCapacity,
                                   compressionLevel,
                                   samplesBuffer, samplesSizes, nbSamples,
                                   customDictContent, dictContentSize,
-                                  notificationLevel);
+                                  notificationLevel, customMem);
         if (ZDICT_isError(eSize)) return eSize;
         hSize += eSize;
     }
@@ -957,7 +972,7 @@ static size_t ZDICT_addEntropyTablesFromBuffer_advanced(
                                   compressionLevel,
                                   samplesBuffer, samplesSizes, nbSamples,
                                   (char*)dictBuffer + dictBufferCapacity - dictContentSize, dictContentSize,
-                                  notificationLevel);
+                                  notificationLevel, ZSTD_defaultCMem);
         if (ZDICT_isError(eSize)) return eSize;
         hSize += eSize;
     }
