@@ -745,16 +745,20 @@ size_t ZSTD_compressBlock_doubleFast_extDict_generic(
 
         hl0 = ZSTD_hashPtr(ip, hBitsL, 8);
         idxl0 = hashLong[hl0];
-        matchl0 = (idxl0 < prefixStartIndex ? dictBase : base) + idxl0;
+        /* Table candidates met within one block lie on both sides of
+         * prefixStartIndex in no learnable order: the comparisons choosing a
+         * segment base in this loop are marked UNPREDICTABLE so that the choice
+         * is made with a conditional move rather than a branch. */
+        matchl0 = (UNPREDICTABLE(idxl0 < prefixStartIndex) ? dictBase : base) + idxl0;
 
         /* Inner Loop: one iteration per search / position */
         do {
             const size_t hs0 = ZSTD_hashPtr(ip, hBitsS, mls);
             const U32 repIndex = (U32)(ip-base) + 1 - offset_1;
-            const BYTE* const repMatch = (repIndex < prefixStartIndex ? dictBase : base) + repIndex;
+            const BYTE* const repMatch = (UNPREDICTABLE(repIndex < prefixStartIndex) ? dictBase : base) + repIndex;
             idxs0 = hashSmall[hs0];
             curr = (U32)(ip-base);
-            matchs0 = (idxs0 < prefixStartIndex ? dictBase : base) + idxs0;
+            matchs0 = (UNPREDICTABLE(idxs0 < prefixStartIndex) ? dictBase : base) + idxs0;
 
             hashLong[hl0] = hashSmall[hs0] = curr;   /* update hash tables */
 
@@ -786,7 +790,7 @@ size_t ZSTD_compressBlock_doubleFast_extDict_generic(
             }
 
             idxl1 = hashLong[hl1];
-            matchl1 = (idxl1 < prefixStartIndex ? dictBase : base) + idxl1;
+            matchl1 = (UNPREDICTABLE(idxl1 < prefixStartIndex) ? dictBase : base) + idxl1;
 
             /* check short match */
             if (matchShortFound(ip, matchs0, idxs0, dictStartIndex)) {
@@ -889,7 +893,7 @@ _match_stored:
             while (ip <= ilimit) {
                 U32 const current2 = (U32)(ip-base);
                 U32 const repIndex2 = current2 - offset_2;
-                const BYTE* const repMatch2 = (repIndex2 < prefixStartIndex ? dictBase : base) + repIndex2;
+                const BYTE* const repMatch2 = (UNPREDICTABLE(repIndex2 < prefixStartIndex) ? dictBase : base) + repIndex2;
                 if ( ((ZSTD_index_overlap_check(prefixStartIndex, repIndex2)) & (offset_2 > 0))
                   && (MEM_read32(repMatch2) == MEM_read32(ip)) ) {
                     const BYTE* const repEnd2 = repIndex2 < prefixStartIndex ? dictEnd : iend;
