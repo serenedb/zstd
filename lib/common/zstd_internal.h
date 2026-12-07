@@ -294,6 +294,76 @@ void ZSTD_overlapCopyShortOffset(BYTE* op, const BYTE* ip, BYTE* const oend, ptr
 }
 #endif /* ZSTD_OVERLAPCOPY_VEC */
 
+#if defined(ZSTD_ARCH_ARM_NEON) || defined(ZSTD_ARCH_X86_SSE2)
+#define ZSTD_OVERLAPCOPY_MEDIUM
+/* 16 bytes held in a register, for ZSTD_overlapCopyMediumOffset() */
+#  if defined(ZSTD_ARCH_ARM_NEON)
+typedef uint8x16_t ZSTD_bytes16;
+MEM_STATIC ZSTD_bytes16 ZSTD_load16(const BYTE* p) { return vld1q_u8(p); }
+MEM_STATIC void ZSTD_store16(BYTE* p, ZSTD_bytes16 v) { vst1q_u8(p, v); }
+#  else
+typedef __m128i ZSTD_bytes16;
+/* The casts go through `void*` because the loads and stores are unaligned,
+ * and a direct `BYTE*` -> `__m128i*` cast trips -Wcast-align. */
+MEM_STATIC ZSTD_bytes16 ZSTD_load16(const BYTE* p) { return _mm_loadu_si128((const __m128i*)(const void*)p); }
+MEM_STATIC void ZSTD_store16(BYTE* p, ZSTD_bytes16 v) { _mm_storeu_si128((__m128i*)(void*)p, v); }
+#  endif
+
+/*! ZSTD_overlapCopyMediumOffset() :
+ *  Copy the overlapping pattern `[op-diff, op)` into `[op, oend)`, 16 <= diff < 64.
+ *  The loop of ZSTD_wildcopy() loads every 16 bytes from `diff` bytes back,
+ *  which for these offsets it stored a few iterations earlier: unless `diff`
+ *  is a multiple of 16, each load spans two of those stores, which
+ *  store-to-load forwarding cannot serve, so it waits until both reach the
+ *  cache. Instead, one period is loaded once: `head` holds its first 16
+ *  (or 32) bytes and `tail` its last, so storing both `diff` bytes apart
+ *  writes the whole period, and the loop does that without loading anything.
+ *  Reads nothing at or past `op`; writes at most 31 bytes past `oend`.
+ *  Not inlined, for the reason given at ZSTD_overlapCopyShortOffset(). */
+FORCE_NOINLINE UNUSED_ATTR
+void ZSTD_overlapCopyMediumOffset(BYTE* op, BYTE* const oend, size_t const diff)
+{
+    assert(diff >= 16 && diff < 64);
+    if (diff < 32) {
+        ZSTD_bytes16 const head = ZSTD_load16(op - diff);
+        ZSTD_bytes16 const tail = ZSTD_load16(op - 16);
+        while (oend - op > 16) {
+            ZSTD_store16(op, head);
+            ZSTD_store16(op + diff - 16, tail);
+            op += diff;
+        }
+        if (op < oend) ZSTD_store16(op, head);
+    } else {
+#  if defined(ZSTD_ARCH_X86_AVX2)
+        __m256i const head = _mm256_loadu_si256((const __m256i*)(const void*)(op - diff));
+        __m256i const tail = _mm256_loadu_si256((const __m256i*)(const void*)(op - 32));
+        while (oend - op > 32) {
+            _mm256_storeu_si256((__m256i*)(void*)op, head);
+            _mm256_storeu_si256((__m256i*)(void*)(op + diff - 32), tail);
+            op += diff;
+        }
+        if (op < oend) _mm256_storeu_si256((__m256i*)(void*)op, head);
+#  else
+        ZSTD_bytes16 const head0 = ZSTD_load16(op - diff);
+        ZSTD_bytes16 const head1 = ZSTD_load16(op - diff + 16);
+        ZSTD_bytes16 const tail0 = ZSTD_load16(op - 32);
+        ZSTD_bytes16 const tail1 = ZSTD_load16(op - 16);
+        while (oend - op > 32) {
+            ZSTD_store16(op, head0);
+            ZSTD_store16(op + 16, head1);
+            ZSTD_store16(op + diff - 32, tail0);
+            ZSTD_store16(op + diff - 16, tail1);
+            op += diff;
+        }
+        if (op < oend) {
+            ZSTD_store16(op, head0);
+            ZSTD_store16(op + 16, head1);
+        }
+#  endif
+    }
+}
+#endif /* ZSTD_OVERLAPCOPY_MEDIUM */
+
 /*! ZSTD_wildcopy() :
  *  Custom version of ZSTD_memcpy(), can over read/write up to WILDCOPY_OVERLENGTH bytes (if length==0)
  *  @param ovtype controls the overlap detection
@@ -342,6 +412,15 @@ void ZSTD_wildcopy(void* dst, const void* src, size_t length, ZSTD_overlap_e con
             size_t const step = offset >= 32 ? 32 : 16;
             ZSTD_copy16(op + 16, ip + step - 16);
             if (length <= step) return;
+#ifdef ZSTD_OVERLAPCOPY_MEDIUM
+            /* The loop below reloads, at offsets 32 and 48, exactly what one
+             * of its earlier stores wrote, which forwarding serves: those take
+             * the call only when the match is long enough to repay it. */
+            if (offset < 64 && ((offset & 15) != 0 || offset == 16 || length > 128)) {
+                ZSTD_overlapCopyMediumOffset(op, oend, offset);
+                return;
+            }
+#endif
             op += step;
             ip += step;
         } else {
