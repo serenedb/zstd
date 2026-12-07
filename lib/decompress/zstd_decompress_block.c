@@ -1213,13 +1213,16 @@ size_t ZSTD_execSequence(BYTE* op,
     assert(oMatchEnd <= oend_w /* Can wildcopy matches */);
 
     /* Copy Literals:
-     * Split out litLength <= 16 since it is nearly always true. +1.6% on gcc-9.
-     * We likely don't need the full 32-byte wildcopy.
+     * Copy 32 bytes up front, so that only literal runs longer than 32 bytes
+     * test their length. The literals have WILDCOPY_OVERLENGTH bytes of
+     * padding to read, oLitEnd <= oend_w leaves room for the write, and the
+     * match copy below overwrites what lies past oLitEnd.
      */
-    assert(WILDCOPY_OVERLENGTH >= 16);
+    assert(WILDCOPY_OVERLENGTH >= 32);
     ZSTD_copy16(op, litPtr);
-    if (UNLIKELY(litLength > 16)) {
-        ZSTD_wildcopy(op + 16, litPtr + 16, litLength - 16, ZSTD_no_overlap);
+    ZSTD_copy16(op + 16, litPtr + 16);
+    if (UNLIKELY(litLength > 32)) {
+        ZSTD_wildcopy(op + 32, litPtr + 32, litLength - 32, ZSTD_no_overlap);
     }
     op = oLitEnd;
 
@@ -1319,13 +1322,16 @@ size_t ZSTD_execSequenceSplitLitBuffer(BYTE* op,
     assert(oMatchEnd <= oend_w /* Can wildcopy matches */);
 
     /* Copy Literals:
-     * Split out litLength <= 16 since it is nearly always true. +1.6% on gcc-9.
-     * We likely don't need the full 32-byte wildcopy.
+     * Copy 32 bytes up front, so that only literal runs longer than 32 bytes
+     * test their length. The literals have WILDCOPY_OVERLENGTH bytes of
+     * padding to read, oLitEnd <= oend_w leaves room for the write, and the
+     * match copy below overwrites what lies past oLitEnd.
      */
-    assert(WILDCOPY_OVERLENGTH >= 16);
+    assert(WILDCOPY_OVERLENGTH >= 32);
     ZSTD_copy16(op, litPtr);
-    if (UNLIKELY(litLength > 16)) {
-        ZSTD_wildcopy(op+16, litPtr+16, litLength-16, ZSTD_no_overlap);
+    ZSTD_copy16(op + 16, litPtr + 16);
+    if (UNLIKELY(litLength > 32)) {
+        ZSTD_wildcopy(op + 32, litPtr + 32, litLength - 32, ZSTD_no_overlap);
     }
     op = oLitEnd;
 
@@ -1984,8 +1990,9 @@ ZSTD_decompressSequences_body(ZSTD_DCtx* dctx,
                 const BYTE* const match = oLitEnd - sequence.offset;
 
                 ZSTD_copy16(op, litPtr);
-                if (UNLIKELY(sequence.litLength > 16)) {
-                    ZSTD_wildcopy(op + 16, litPtr + 16, sequence.litLength - 16, ZSTD_no_overlap);
+                ZSTD_copy16(op + 16, litPtr + 16);
+                if (UNLIKELY(sequence.litLength > 32)) {
+                    ZSTD_wildcopy(op + 32, litPtr + 32, sequence.litLength - 32, ZSTD_no_overlap);
                 }
                 litPtr += sequence.litLength;
 
