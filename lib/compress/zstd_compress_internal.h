@@ -972,9 +972,23 @@ ZSTD_count_inline(const BYTE* pIn, const BYTE* pMatch, const BYTE* const pInLimi
     const BYTE* const pStart = pIn;
     const BYTE* const pInLoopLimit = pInLimit - (sizeof(size_t)-1);
 
+#if defined(ZSTD_ARCH_X86_AVX2)
+    /* 32 bytes per compare: one test settles a match shorter than 32 bytes. */
+    if (pInLimit - pIn >= 32) {
+        const BYTE* const pInLoopLimit32 = pInLimit - 31;
+        do {
+            __m256i const in = _mm256_loadu_si256((const __m256i*)(const void*)pIn);
+            __m256i const m = _mm256_loadu_si256((const __m256i*)(const void*)pMatch);
+            U32 const differ = ~(U32)_mm256_movemask_epi8(_mm256_cmpeq_epi8(in, m));
+            if (differ) return (size_t)(pIn - pStart) + ZSTD_countTrailingZeros32(differ);
+            pIn += 32;
+            pMatch += 32;
+        } while (pIn < pInLoopLimit32);
+    }
+#endif
     if (pIn < pInLoopLimit) {
         { size_t const diff = MEM_readST(pMatch) ^ MEM_readST(pIn);
-          if (diff) return ZSTD_NbCommonBytes(diff); }
+          if (diff) return (size_t)(pIn - pStart) + ZSTD_NbCommonBytes(diff); }
         pIn+=sizeof(size_t); pMatch+=sizeof(size_t);
         while (pIn < pInLoopLimit) {
             size_t const diff = MEM_readST(pMatch) ^ MEM_readST(pIn);
