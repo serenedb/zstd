@@ -823,7 +823,8 @@ typedef struct {
 } seqState_t;
 
 
-#if defined(ZSTD_ARCH_ARM_NEON) || defined(ZSTD_ARCH_X86_SSSE3)
+#if (defined(ZSTD_ARCH_ARM_NEON) && (defined(__aarch64__) || defined(_M_ARM64))) \
+    || defined(ZSTD_ARCH_X86_SSSE3)
 #  define ZSTD_HAS_SHORT_OFFSET_COPY 1
 /* ZSTD_shortOffsetCopy() :
  *  Copies a match with offset < 16 without branching on the offset.
