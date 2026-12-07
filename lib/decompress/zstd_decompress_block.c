@@ -1189,8 +1189,9 @@ size_t ZSTD_execSequence(BYTE* op,
     assert(op != NULL /* Precondition */);
     assert(oend_w < oend /* No underflow */);
 
-#if defined(__aarch64__)
-    /* prefetch sequence starting from match that will be used for copy later */
+#if defined(__aarch64__) && !defined(__APPLE__)
+    /* prefetch sequence starting from match that will be used for copy later.
+     * Skipped on Apple targets, where it measured slower. */
     PREFETCH_L1(match);
 #endif
     /* Handle edge cases in a slow path:
@@ -1249,14 +1250,16 @@ size_t ZSTD_execSequence(BYTE* op,
     assert(matchLength >= 1);
 
     /* Nearly all offsets are >= WILDCOPY_VECLEN bytes, which means we can use wildcopy
-     * without overlap checking.
+     * without the short-offset handling below.
      */
     if (LIKELY(offset >= WILDCOPY_VECLEN)) {
         /* We bet on a full wildcopy for matches, since we expect matches to be
          * longer than literals (in general). In silesia, ~10% of matches are longer
          * than 16 bytes.
+         * ZSTD_wildcopy() copies the first 32 bytes up front: oMatchEnd <= oend_w
+         * leaves room for them.
          */
-        ZSTD_wildcopy(op, match, matchLength, ZSTD_no_overlap);
+        ZSTD_wildcopy(op, match, matchLength, ZSTD_overlap_src_before_dst);
         return sequenceLength;
     }
     assert(offset < WILDCOPY_VECLEN);
@@ -1354,14 +1357,17 @@ size_t ZSTD_execSequenceSplitLitBuffer(BYTE* op,
     assert(matchLength >= 1);
 
     /* Nearly all offsets are >= WILDCOPY_VECLEN bytes, which means we can use wildcopy
-     * without overlap checking.
+     * without the short-offset handling below.
      */
     if (LIKELY(offset >= WILDCOPY_VECLEN)) {
         /* We bet on a full wildcopy for matches, since we expect matches to be
          * longer than literals (in general). In silesia, ~10% of matches are longer
          * than 16 bytes.
+         * ZSTD_wildcopy() copies the first 32 bytes up front: oMatchEnd <= oend_w
+         * leaves room for them, and oend_w keeps them clear of the literals still
+         * to be read.
          */
-        ZSTD_wildcopy(op, match, matchLength, ZSTD_no_overlap);
+        ZSTD_wildcopy(op, match, matchLength, ZSTD_overlap_src_before_dst);
         return sequenceLength;
     }
     assert(offset < WILDCOPY_VECLEN);
@@ -1989,7 +1995,7 @@ ZSTD_decompressSequences_body(ZSTD_DCtx* dctx,
                 }
                 litPtr += sequence.litLength;
 
-                ZSTD_wildcopy(oLitEnd, match, sequence.matchLength, ZSTD_no_overlap);
+                ZSTD_wildcopy(oLitEnd, match, sequence.matchLength, ZSTD_overlap_src_before_dst);
                 oneSeqSize = sequence.litLength + sequence.matchLength;
             } else {
                 oneSeqSize = ZSTD_execSequence(op, oend, sequence.litLength, sequence.matchLength, sequence.offset, litPtr, litEnd, dctx, hasExtDict);

@@ -309,7 +309,9 @@ void ZSTD_wildcopy(void* dst, const void* src, size_t length, ZSTD_overlap_e con
     BYTE* op = (BYTE*)dst;
     BYTE* const oend = op + length;
 
-    if (ovtype == ZSTD_overlap_src_before_dst && diff < WILDCOPY_VECLEN) {
+    /* diff is not negative for ZSTD_overlap_src_before_dst. Compared unsigned,
+     * the test folds away in callers that know the offset is >= 16. */
+    if (ovtype == ZSTD_overlap_src_before_dst && (size_t)diff < WILDCOPY_VECLEN) {
         /* Handle short offset copies. */
 #ifdef ZSTD_OVERLAPCOPY_VEC
         ZSTD_overlapCopyShortOffset(op, ip, oend, diff);
@@ -327,9 +329,26 @@ void ZSTD_wildcopy(void* dst, const void* src, size_t length, ZSTD_overlap_e con
          * at that point it is more likely to have a high trip count.
          */
         ZSTD_copy16(op, ip);
-        if (16 >= length) return;
-        op += 16;
-        ip += 16;
+        if (ovtype == ZSTD_overlap_src_before_dst) {
+            /* A match: copy 32 bytes before testing the length, so that the
+             * test is taken only by matches longer than 32 bytes. With an
+             * offset below 32, loading the second 16 bytes would read bytes
+             * the first store has just written, which store-to-load
+             * forwarding cannot serve. For those offsets the second copy
+             * repeats the first 16 source bytes at op+16, where the loop
+             * below overwrites them or they lie past the match, and only 16
+             * bytes count as copied. The source is selected without a branch. */
+            size_t const offset = (size_t)diff;
+            size_t const step = offset >= 32 ? 32 : 16;
+            ZSTD_copy16(op + 16, ip + step - 16);
+            if (length <= step) return;
+            op += step;
+            ip += step;
+        } else {
+            if (16 >= length) return;
+            op += 16;
+            ip += 16;
+        }
         do {
             COPY16(op, ip);
             COPY16(op, ip);
